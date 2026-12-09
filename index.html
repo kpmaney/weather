@@ -101,7 +101,7 @@ footer{color:var(--mute);font-size:13px;margin-top:20px}
 footer a{color:var(--mute)}
 </style>
 <section class="sec"><h2>7-day</h2><div class="days" id="days"></div></section>
-<footer>Forecast: <a href="https://www.weather.gov">National Weather Service</a>. Radar: NEXRAD composite via <a href="https://mesonet.agron.iastate.edu">Iowa Environmental Mesonet</a>. Map © OpenStreetMap, © CARTO. US locations only.</footer>
+<footer>Forecast: <a href="https://www.weather.gov">National Weather Service</a>. Radar: NEXRAD composite via <a href="https://mesonet.agron.iastate.edu">Iowa Environmental Mesonet</a>. Map © Esri, HERE, Garmin, © OpenStreetMap contributors. US locations only.</footer>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -119,12 +119,13 @@ const nws = url => fetch(url, {headers:{Accept:'application/geo+json'}}).then(r 
 
 /* ---------- map + radar ---------- */
 const map = L.map('map', {zoomControl:true, attributionControl:false}).setView([loc.lat, loc.lon], 8);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {maxZoom:12, subdomains:'abcd'}).addTo(map);
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+L.tileLayer(ESRI + 'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom:12}).addTo(map);
 const offsets = [50,45,40,35,30,25,20,15,10,5,0];
 const frames = offsets.map(m => L.tileLayer(
   'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913' + (m ? '-m' + String(m).padStart(2,'0') + 'm' : '') + '/{z}/{x}/{y}.png',
   {opacity:0, maxZoom:12, zIndex:5}).addTo(map));
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png', {maxZoom:12, subdomains:'abcd', zIndex:10, pane:'overlayPane'}).addTo(map);
+L.tileLayer(ESRI + 'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom:12, zIndex:10, pane:'overlayPane'}).addTo(map);
 let pin = L.circleMarker([loc.lat, loc.lon], {radius:7, color:'#fff', weight:2, fillColor:'#e8452c', fillOpacity:1}).addTo(map);
 let cur = 10, playing = true, timer;
 function show(i) {
