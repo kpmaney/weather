@@ -70,11 +70,20 @@ form input{flex:1;min-height:44px;padding:0 12px;border-radius:10px;border:1px s
 .legend{height:8px;border-radius:4px;flex:1 1 120px;max-width:220px;background:linear-gradient(90deg,#4fc1c6,#3bd16f,#f7e463,#f59b2c,#e8452c,#c03cc0)}
 .lab{font-size:13px;color:var(--mute)}
 .leaflet-container{font:inherit}
+.mhead{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:8px}
+.mhead h2{margin:0}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:38px;font-size:14px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--blue)}
+.op{display:flex;gap:8px;align-items:center;flex:1 1 200px}
+.op input{flex:1}
 </style>
 <section class="sec">
-  <h2>Radar</h2>
+  <div class="mhead"><h2>Radar</h2><div class="seg" role="group" aria-label="Map style"><button data-base="dark">Dark</button><button data-base="streets">Streets</button><button data-base="sat">Satellite</button></div></div>
   <div id="map"></div>
   <div class="rbar"><button id="play">Pause</button><input id="slider" type="range" min="0" max="10" value="10" aria-label="Radar time"><span id="stamp"></span><span class="lab">Light</span><span class="legend"></span><span class="lab">Heavy</span></div>
+  <div class="rbar"><label class="op"><span class="lab">Radar opacity</span><input id="opacity" type="range" min="10" max="100" step="5" value="75"><span id="opval" class="lab" style="min-width:4ch">75%</span></label></div>
 </section>
 
 <style>
@@ -101,7 +110,7 @@ footer{color:var(--mute);font-size:13px;margin-top:20px}
 footer a{color:var(--mute)}
 </style>
 <section class="sec"><h2>7-day</h2><div class="days" id="days"></div></section>
-<footer>Forecast: <a href="https://www.weather.gov">National Weather Service</a>. Radar: NEXRAD composite via <a href="https://mesonet.agron.iastate.edu">Iowa Environmental Mesonet</a>. Map © Esri, HERE, Garmin, © OpenStreetMap contributors. US locations only.</footer>
+<footer>Forecast: <a href="https://www.weather.gov">National Weather Service</a>. Radar: NEXRAD composite via <a href="https://mesonet.agron.iastate.edu">Iowa Environmental Mesonet</a>. Map &amp; imagery © Esri, Maxar, Earthstar Geographics, HERE, Garmin, © OpenStreetMap contributors. US locations only.</footer>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -118,18 +127,37 @@ const hr = d => d.toLocaleTimeString([], {hour:'numeric'}).replace(' ', '').toLo
 const nws = url => fetch(url, {headers:{Accept:'application/geo+json'}}).then(r => { if (!r.ok) throw new Error('NWS ' + r.status); return r.json(); });
 
 /* ---------- map + radar ---------- */
-const map = L.map('map', {zoomControl:true, attributionControl:false}).setView([loc.lat, loc.lon], 8);
-const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
-L.tileLayer(ESRI + 'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom:12}).addTo(map);
+const map = L.map('map', {zoomControl:true, attributionControl:false, maxZoom:18}).setView([loc.lat, loc.lon], 8);
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+const esri = (name, o = {}) => L.tileLayer(ESRI + name + '/MapServer/tile/{z}/{y}/{x}', {maxZoom:18, ...o});
+const labelOpt = {zIndex:10, pane:'overlayPane'};
+// each style: base layers under the radar, label layers above it
+const BASES = {
+  dark:    {under:[esri('Canvas/World_Dark_Gray_Base', {maxNativeZoom:16})], over:[esri('Canvas/World_Dark_Gray_Reference', {maxNativeZoom:16, ...labelOpt})]},
+  streets: {under:[esri('World_Street_Map')], over:[]},
+  sat:     {under:[esri('World_Imagery')], over:[esri('Reference/World_Transportation', labelOpt), esri('Reference/World_Boundaries_and_Places', labelOpt)]}
+};
+let base = null;
+function setBase(k) {
+  if (!BASES[k]) k = 'dark';
+  if (base) [...BASES[base].under, ...BASES[base].over].forEach(l => map.removeLayer(l));
+  base = k; [...BASES[k].under, ...BASES[k].over].forEach(l => l.addTo(map));
+  document.querySelectorAll('[data-base]').forEach(b => b.setAttribute('aria-pressed', b.dataset.base === k));
+  try { localStorage.setItem('wx-base', k); } catch(e) {}
+}
+document.querySelectorAll('[data-base]').forEach(b => b.addEventListener('click', () => setBase(b.dataset.base)));
+let radarOp = 0.75;
+try { const o = +localStorage.getItem('wx-op'); if (o >= 0.1 && o <= 1) radarOp = o; } catch(e) {}
 const offsets = [50,45,40,35,30,25,20,15,10,5,0];
 const frames = offsets.map(m => L.tileLayer(
   'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913' + (m ? '-m' + String(m).padStart(2,'0') + 'm' : '') + '/{z}/{x}/{y}.png',
-  {opacity:0, maxZoom:12, zIndex:5}).addTo(map));
-L.tileLayer(ESRI + 'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {maxZoom:12, zIndex:10, pane:'overlayPane'}).addTo(map);
+  {opacity:0, maxZoom:18, maxNativeZoom:12, zIndex:5}).addTo(map));
+let savedBase = null; try { savedBase = localStorage.getItem('wx-base'); } catch(e) {}
+setBase(savedBase);
 let pin = L.circleMarker([loc.lat, loc.lon], {radius:7, color:'#fff', weight:2, fillColor:'#e8452c', fillOpacity:1}).addTo(map);
 let cur = 10, playing = true, timer;
 function show(i) {
-  frames.forEach((f, j) => f.setOpacity(j === i ? 0.75 : 0));
+  frames.forEach((f, j) => f.setOpacity(j === i ? radarOp : 0));
   cur = i; $('slider').value = i;
   const m = offsets[i];
   $('stamp').textContent = m ? m + ' min ago' : 'Now';
@@ -138,6 +166,12 @@ function tick() { show(cur >= 10 ? 0 : cur + 1); timer = setTimeout(tick, cur ==
 function play(on) { playing = on; clearTimeout(timer); $('play').textContent = on ? 'Pause' : 'Play'; if (on) tick(); }
 $('play').addEventListener('click', () => play(!playing));
 $('slider').addEventListener('input', e => { play(false); show(+e.target.value); });
+$('opacity').value = Math.round(radarOp * 100); $('opval').textContent = $('opacity').value + '%';
+$('opacity').addEventListener('input', e => {
+  radarOp = e.target.value / 100; $('opval').textContent = e.target.value + '%';
+  frames[cur].setOpacity(radarOp);
+  try { localStorage.setItem('wx-op', radarOp); } catch(e) {}
+});
 show(10); play(true);
 // refresh radar tiles every 5 min
 setInterval(() => frames.forEach(f => f.redraw()), 300000);
