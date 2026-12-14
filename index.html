@@ -80,10 +80,11 @@ form input{flex:1;min-height:44px;padding:0 12px;border-radius:10px;border:1px s
 .op input{flex:1}
 </style>
 <section class="sec">
-  <div class="mhead"><h2>Radar</h2><div class="seg" role="group" aria-label="Map style"><button data-base="dark">Dark</button><button data-base="streets">Streets</button><button data-base="sat">Satellite</button></div></div>
+  <div class="mhead"><h2>Radar</h2><div class="seg" role="group" aria-label="Map style"><button data-base="dark">Dark</button><button data-base="streets">Streets</button><button data-base="sat">Aerial</button></div><div class="seg" role="group" aria-label="Cloud satellite"><button data-cloud="off">No clouds</button><button data-cloud="vis">Clouds (visible)</button><button data-cloud="ir">Clouds (infrared)</button></div></div>
   <div id="map"></div>
   <div class="rbar"><button id="play">Pause</button><input id="slider" type="range" min="0" max="10" value="10" aria-label="Radar time"><span id="stamp"></span><span class="lab">Light</span><span class="legend"></span><span class="lab">Heavy</span></div>
-  <div class="rbar"><label class="op"><span class="lab">Radar opacity</span><input id="opacity" type="range" min="10" max="100" step="5" value="75"><span id="opval" class="lab" style="min-width:4ch">75%</span></label></div>
+  <div class="rbar"><label class="op"><span class="lab">Radar opacity</span><input id="opacity" type="range" min="10" max="100" step="5" value="75"><span id="opval" class="lab" style="min-width:4ch">75%</span></label><label class="op" id="cloudop" hidden><span class="lab">Cloud opacity</span><input id="copacity" type="range" min="10" max="100" step="5" value="70"><span id="copval" class="lab" style="min-width:4ch">70%</span></label></div>
+  <p class="lab" id="cloudnote" hidden></p>
 </section>
 
 <style>
@@ -110,7 +111,7 @@ footer{color:var(--mute);font-size:13px;margin-top:20px}
 footer a{color:var(--mute)}
 </style>
 <section class="sec"><h2>7-day</h2><div class="days" id="days"></div></section>
-<footer>Forecast: <a href="https://www.weather.gov">National Weather Service</a>. Radar: NEXRAD composite via <a href="https://mesonet.agron.iastate.edu">Iowa Environmental Mesonet</a>. Map &amp; imagery © Esri, Maxar, Earthstar Geographics, HERE, Garmin, © OpenStreetMap contributors. US locations only.</footer>
+<footer>Forecast: <a href="https://www.weather.gov">National Weather Service</a>. Radar: NEXRAD composite and GOES-East satellite via <a href="https://mesonet.agron.iastate.edu">Iowa Environmental Mesonet</a>. Map &amp; imagery © Esri, Maxar, Earthstar Geographics, HERE, Garmin, © OpenStreetMap contributors. US locations only.</footer>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -154,6 +155,35 @@ const frames = offsets.map(m => L.tileLayer(
   {opacity:0, maxZoom:18, maxNativeZoom:12, zIndex:5}).addTo(map));
 let savedBase = null; try { savedBase = localStorage.getItem('wx-base'); } catch(e) {}
 setBase(savedBase);
+
+/* ---------- GOES-East cloud satellite (Iowa Environmental Mesonet) ---------- */
+const CLOUDS = {
+  vis: {layer:'goes-east-vis-1km-900913', note:'Visible: shows clouds like a photo from space. Dark at night; switch to infrared after sunset.'},
+  ir:  {layer:'goes-east-ir-4km-900913',  note:'Infrared: shows clouds day and night. Brighter / colder = taller clouds.'}
+};
+const cloudUrl = k => `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/${CLOUDS[k].layer}/{z}/{x}/{y}.png?t=${Math.floor(Date.now() / 300000)}`;
+let cloud = 'off', cloudLayer = null, cloudOp = 0.7;
+try { const o = +localStorage.getItem('wx-cop'); if (o >= 0.1 && o <= 1) cloudOp = o; } catch(e) {}
+function setCloud(k) {
+  if (!CLOUDS[k]) k = 'off';
+  if (cloudLayer) { map.removeLayer(cloudLayer); cloudLayer = null; }
+  cloud = k;
+  if (k !== 'off') cloudLayer = L.tileLayer(cloudUrl(k), {opacity:cloudOp, maxZoom:18, maxNativeZoom:k === 'vis' ? 10 : 8, zIndex:3}).addTo(map);
+  document.querySelectorAll('[data-cloud]').forEach(b => b.setAttribute('aria-pressed', b.dataset.cloud === k));
+  $('cloudop').hidden = k === 'off';
+  $('cloudnote').hidden = k === 'off'; $('cloudnote').textContent = k === 'off' ? '' : CLOUDS[k].note;
+  try { localStorage.setItem('wx-cloud', k); } catch(e) {}
+}
+document.querySelectorAll('[data-cloud]').forEach(b => b.addEventListener('click', () => setCloud(b.dataset.cloud)));
+$('copacity').value = Math.round(cloudOp * 100); $('copval').textContent = $('copacity').value + '%';
+$('copacity').addEventListener('input', e => {
+  cloudOp = e.target.value / 100; $('copval').textContent = e.target.value + '%';
+  if (cloudLayer) cloudLayer.setOpacity(cloudOp);
+  try { localStorage.setItem('wx-cop', cloudOp); } catch(e) {}
+});
+let savedCloud = null; try { savedCloud = localStorage.getItem('wx-cloud'); } catch(e) {}
+setCloud(savedCloud);
+setInterval(() => { if (cloudLayer) cloudLayer.setUrl(cloudUrl(cloud)); }, 300000);
 let pin = L.circleMarker([loc.lat, loc.lon], {radius:7, color:'#fff', weight:2, fillColor:'#e8452c', fillOpacity:1}).addTo(map);
 let cur = 10, playing = true, timer;
 function show(i) {
