@@ -208,6 +208,26 @@ show(10); play(true);
 // refresh radar tiles every 5 min
 setInterval(() => frames.forEach(f => f.redraw()), 300000);
 
+
+/* ---------- sunrise / sunset (NOAA formula, computed locally) ---------- */
+function sunTimes(ymd, lat, lon) {
+  // ymd = 'YYYY-MM-DD' for the place's local date
+  const rad = Math.PI / 180, [y, m, d] = ymd.split('-').map(Number);
+  const n = Math.round(Date.UTC(y, m - 1, d, 12) / 86400000 + 2440587.5 - 2451545.0);
+  const Js = n - lon / 360;
+  const M = ((357.5291 + 0.98560028 * Js) % 360 + 360) % 360;
+  const C = 1.9148 * Math.sin(M*rad) + 0.02 * Math.sin(2*M*rad) + 0.0003 * Math.sin(3*M*rad);
+  const L = (M + C + 180 + 102.9372) % 360;
+  const Jt = 2451545.0 + Js + 0.0053 * Math.sin(M*rad) - 0.0069 * Math.sin(2*L*rad);
+  const dec = Math.asin(Math.sin(L*rad) * Math.sin(23.4397*rad));
+  const cosH = (Math.sin(-0.833*rad) - Math.sin(lat*rad) * Math.sin(dec)) / (Math.cos(lat*rad) * Math.cos(dec));
+  if (cosH > 1 || cosH < -1) return null;
+  const H = Math.acos(cosH) / rad / 360, toDate = j => new Date((j - 2440587.5) * 86400000);
+  return { rise: toDate(Jt - H), set: toDate(Jt + H) };
+}
+function localYMD(tz) { return new Date().toLocaleDateString('en-CA', {timeZone: tz || undefined}); }
+function clock(d, tz) { return d.toLocaleTimeString([], {hour:'numeric', minute:'2-digit', timeZone: tz || undefined}); }
+
 /* ---------- forecast ---------- */
 function drawChart(periods) {
   const s = $('chart'), W = s.clientWidth, H = s.clientHeight;
@@ -246,6 +266,7 @@ function renderHourly(periods) {
   $('hours').innerHTML = out;
 }
 
+let sunCtx = null;
 function renderDaily(periods) {
   const rows = [];
   for (let i = 0; i < periods.length; i++) {
@@ -257,10 +278,12 @@ function renderDaily(periods) {
     const main = day || night;
     const pop = Math.max(day?.probabilityOfPrecipitation?.value ?? 0, night?.probabilityOfPrecipitation?.value ?? 0);
     const name = i => i.replace(' Night', '');
+    const st = sunCtx && sunTimes(main.startTime.slice(0, 10), sunCtx.lat, sunCtx.lon);
+    const sunLine = st ? `<p class="sun">Sunrise ${esc(clock(st.rise, sunCtx.tz))} · Sunset ${esc(clock(st.set, sunCtx.tz))}</p>` : '';
     return `<div class="d"><span class="n">${esc(day ? day.name : name(night.name))}</span>
       <span class="pp">${pop ? pop + '%' : ''}</span><span class="s">${esc(main.shortForecast)}</span>
       <span class="hl">${day ? `<b>${day.temperature}°</b> ` : ''}<span>${night ? night.temperature + '°' : ''}</span></span>
-      <details><summary>Details</summary>${day ? `<p>${esc(day.detailedForecast)}</p>` : ''}${night ? `<p><b>${esc(night.name)}:</b> ${esc(night.detailedForecast)}</p>` : ''}</details></div>`;
+      <details><summary>Details</summary>${sunLine}${day ? `<p>${esc(day.detailedForecast)}</p>` : ''}${night ? `<p><b>${esc(night.name)}:</b> ${esc(night.detailedForecast)}</p>` : ''}</details></div>`;
   }).join('');
 }
 
@@ -299,6 +322,9 @@ async function load(l) {
       ['Dew point', h0.dewpoint?.value != null ? Math.round(h0.dewpoint.value * 9/5 + 32) + '°' : '—'],
       ['High / low', `${today ? today.temperature + '°' : '—'} / ${tonight ? tonight.temperature + '°' : '—'}`]
     ];
+    const tz = pt.properties.timeZone, sun = sunTimes(localYMD(tz), l.lat, l.lon);
+    if (sun) facts.push(['Sunrise', clock(sun.rise, tz)], ['Sunset', clock(sun.set, tz)]);
+    sunCtx = {lat: l.lat, lon: l.lon, tz};
     $('facts').innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
     chartData = hp.slice(0, 24); drawChart(chartData);
     $('rainSummary').textContent = summarize(hp);
