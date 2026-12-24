@@ -45,6 +45,14 @@ form input{flex:1;min-height:44px;padding:0 12px;border-radius:10px;border:1px s
 <p id="err" hidden></p>
 
 <style>
+.tmrw{background:var(--panel);border:1px solid var(--line);border-left:6px solid var(--rain);border-radius:14px;padding:12px 16px;margin-bottom:14px}
+.tmrw.diff{border-left-color:var(--sun)}
+.tmrw b{display:block;font-family:"Red Hat Display",system-ui,sans-serif;font-weight:800;font-size:clamp(20px,3.4vw,26px);line-height:1.2}
+.tmrw span{display:block;color:var(--mute);font-size:14px;margin-top:4px}
+</style>
+<section class="tmrw" id="tmrw" aria-live="polite" hidden><b id="tmrwHead"></b><span id="tmrwSub"></span></section>
+
+<style>
 .top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:14px;margin-bottom:14px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
 .big{font-size:clamp(54px,9vw,76px);font-weight:800;line-height:1}
@@ -267,13 +275,17 @@ function renderHourly(periods) {
 }
 
 let sunCtx = null;
-function renderDaily(periods) {
+function dayRows(periods) {
   const rows = [];
   for (let i = 0; i < periods.length; i++) {
     const p = periods[i];
     if (p.isDaytime) { const nt = periods[i+1] && !periods[i+1].isDaytime ? periods[i+1] : null; rows.push({day:p, night:nt}); if (nt) i++; }
     else rows.push({day:null, night:p});
   }
+  return rows;
+}
+function renderDaily(periods) {
+  const rows = dayRows(periods);
   $('days').innerHTML = rows.slice(0, 7).map(({day, night}) => {
     const main = day || night;
     const pop = Math.max(day?.probabilityOfPrecipitation?.value ?? 0, night?.probabilityOfPrecipitation?.value ?? 0);
@@ -285,6 +297,72 @@ function renderDaily(periods) {
       <span class="hl">${day ? `<b>${day.temperature}°</b> ` : ''}<span>${night ? night.temperature + '°' : ''}</span></span>
       <details><summary>Details</summary>${sunLine}${day ? `<p>${esc(day.detailedForecast)}</p>` : ''}${night ? `<p><b>${esc(night.name)}:</b> ${esc(night.detailedForecast)}</p>` : ''}</details></div>`;
   }).join('');
+}
+
+/* ---------- tomorrow vs today ----------
+   Counts as different when: high (or, if no high, low) moves 5°+; the low moves 7°+;
+   rain chance changes band (dry <30%, chance 30-59%, likely 60%+) and moves 20+ points;
+   sky changes type (sunny / partly cloudy / cloudy / fog); or wind tops 20 mph and moves 10+ mph. */
+const addDays = (ymd, n) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+const popOf = p => p?.probabilityOfPrecipitation?.value ?? 0;
+const windOf = p => Math.max(0, ...((p?.windSpeed || '').match(/\d+/g) || []).map(Number));
+function sky(t) {
+  t = (t || '').toLowerCase();
+  if (/thunder|t-storm/.test(t)) return 'storms';
+  if (/snow|sleet|ice|freezing|flurr|wintry/.test(t)) return 'snow';
+  if (/rain|shower|drizzle/.test(t)) return 'rain';
+  t = t.split(' then ').pop();   // for sky, the later part of the day counts
+  if (/fog|haze|smoke/.test(t)) return 'fog';
+  if (/partly|mostly sunny|mostly clear/.test(t)) return 'partly';
+  if (/cloud|overcast/.test(t)) return 'cloudy';
+  return 'sunny';
+}
+const SKYRANK = {sunny:0, partly:1, cloudy:2};
+const band = v => v >= 60 ? 2 : v >= 30 ? 1 : 0;
+function rowDate(r) {
+  if (r.day) return r.day.startTime.slice(0, 10);
+  const ymd = r.night.startTime.slice(0, 10), h = +r.night.startTime.slice(11, 13);
+  return h < 12 ? addDays(ymd, -1) : ymd;   // an after-midnight "Overnight" belongs to the day before
+}
+function tomorrowLine(dp, tz, l) {
+  const rows = dayRows(dp), today = localYMD(tz), tom = addDays(today, 1);
+  const tr = rows.find(r => rowDate(r) === today), mr = rows.find(r => rowDate(r) === tom);
+  if (!mr || !mr.day) return null;
+  const key = `${l.lat.toFixed(2)},${l.lon.toFixed(2)}`;
+  let cache = null; try { cache = JSON.parse(localStorage.getItem('wx-today')); } catch(e) {}
+  if (cache && (cache.ymd !== today || cache.key !== key)) cache = null;
+  const t = {hi: tr?.day?.temperature ?? cache?.hi ?? null, lo: tr?.night?.temperature ?? null,
+             pop: Math.max(popOf(tr?.day), popOf(tr?.night), tr?.day ? 0 : cache?.pop ?? 0),
+             cond: tr?.day?.shortForecast ?? cache?.cond ?? tr?.night?.shortForecast ?? '',
+             wind: tr?.day ? windOf(tr.day) : cache?.wind ?? null};
+  if (tr?.day) try { localStorage.setItem('wx-today', JSON.stringify({ymd: today, key, hi: t.hi, pop: popOf(tr.day), cond: t.cond, wind: t.wind})); } catch(e) {}
+  const m = {hi: mr.day.temperature, lo: mr.night?.temperature ?? null, pop: Math.max(popOf(mr.day), popOf(mr.night)),
+             cond: mr.day.shortForecast, wind: windOf(mr.day)};
+  const parts = [];
+  // temperature
+  const dHi = t.hi != null ? m.hi - t.hi : null, dLo = t.lo != null && m.lo != null ? m.lo - t.lo : null;
+  if (dHi != null && Math.abs(dHi) >= 5) parts.push(`${Math.abs(dHi)}° ${dHi < 0 ? 'colder' : 'warmer'}`);
+  else if (dLo != null && Math.abs(dLo) >= (dHi == null ? 5 : 7)) parts.push(`${dLo < 0 ? 'colder' : 'milder'} night, low ${m.lo}°`);
+  // rain
+  const ms = sky(m.cond), ts = sky(t.cond), wet = s => s === 'storms' || s === 'snow' || s === 'rain';
+  let rainSaid = false;
+  if (band(m.pop) !== band(t.pop) && Math.abs(m.pop - t.pop) >= 20) {
+    rainSaid = true;
+    const what = ms === 'storms' ? 'storms' : ms === 'snow' ? 'snow' : 'rain';
+    parts.push(band(m.pop) === 2 ? `${what} likely (${m.pop}%)` : band(m.pop) === 1 ? `a chance of ${what} (${m.pop}%)` : `drier (${m.pop}% rain)`);
+  }
+  // sky
+  if (!rainSaid && ms !== ts) {
+    if (ms in SKYRANK && ts in SKYRANK) parts.push(SKYRANK[ms] < SKYRANK[ts] ? 'sunnier' : 'cloudier');
+    else if (ms === 'fog') parts.push('foggy');
+    else if (wet(ms) && !wet(ts)) parts.push(m.cond.toLowerCase());
+  }
+  // wind
+  if (t.wind != null && Math.max(m.wind, t.wind) >= 20 && Math.abs(m.wind - t.wind) >= 10)
+    parts.push(m.wind > t.wind ? `windier, up to ${m.wind} mph` : 'calmer winds');
+  const head = parts.length ? 'Tomorrow: ' + parts.join(', ') : 'Tomorrow looks about the same as today';
+  const desc = (lbl, x) => `${lbl}: ${x.hi != null ? 'high ' + x.hi + '°, ' : ''}${x.lo != null ? 'low ' + x.lo + '°, ' : ''}rain ${x.pop}%${x.cond ? ', ' + x.cond.toLowerCase() : ''}`;
+  return {diff: parts.length > 0, head, sub: desc('Today', t) + ' · ' + desc('Tomorrow', m)};
 }
 
 function summarize(periods) {
@@ -329,6 +407,9 @@ async function load(l) {
     chartData = hp.slice(0, 24); drawChart(chartData);
     $('rainSummary').textContent = summarize(hp);
     renderHourly(hp); renderDaily(dp);
+    const tl = tomorrowLine(dp, tz, l);
+    $('tmrw').hidden = !tl;
+    if (tl) { $('tmrw').classList.toggle('diff', tl.diff); $('tmrwHead').textContent = tl.head; $('tmrwSub').textContent = tl.sub; }
     const upd = new Date(hourly.properties.updateTime || hourly.properties.updated);
     $('place').textContent = 'Updated ' + upd.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
   } catch (e) {
