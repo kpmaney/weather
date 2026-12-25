@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Mask Remote</title>
+<style>
+:root{--bg:#101418;--panel:#1a2027;--line:#303a45;--ink:#eef3f7;--dim:#9fb0bf;--go:#3ddc84;--warn:#ffc145;--bad:#ff7a6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,system-ui,sans-serif;padding:0 16px calc(32px + env(safe-area-inset-bottom));max-width:640px;margin:auto}
+header{position:sticky;top:0;background:var(--bg);padding:calc(12px + env(safe-area-inset-top)) 0 12px;z-index:2;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0 0 8px}
+h2{font-size:17px;margin:24px 0 10px}
+#status{display:flex;align-items:center;gap:10px;min-height:28px}
+#dot{width:14px;height:14px;border-radius:50%;background:var(--dim);flex:none}
+.on #dot{background:var(--go)}.busy #dot{background:var(--warn)}.err #dot{background:var(--bad)}
+button,input,select{font:inherit;color:inherit}
+button{min-height:48px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:0 14px;touch-action:manipulation}
+button:active{background:var(--line)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+.main{width:100%;background:var(--go);color:#06210f;border:0;font-weight:700;margin-top:12px}
+.row{display:flex;gap:10px;align-items:center}.row>*{flex:1;min-width:0}
+input[type=text],select{width:100%;min-height:48px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:0 12px}
+input[type=color]{flex:0 0 56px;height:48px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+input[type=range]{width:100%;height:40px;accent-color:var(--go)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:8px;max-height:280px;overflow:auto;margin-top:10px}
+.grid button{padding:0}
+[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
+#stats{display:flex;gap:18px;flex-wrap:wrap;margin:0 0 10px;color:var(--dim)}#stats b{color:var(--ink);font-variant-numeric:tabular-nums}
+#log{background:#0a0d10;border:1px solid var(--line);border-radius:10px;padding:10px;height:220px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;margin:0 0 10px;user-select:text;-webkit-user-select:text}
+#nobt{background:#3a2a10;border:1px solid var(--warn);border-radius:10px;padding:12px;margin-top:16px}
+label.check{display:flex;gap:12px;align-items:center;min-height:48px}label.check input{width:22px;height:22px;flex:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>Mask Remote</h1>
+  <div id="status" role="status"><span id="dot"></span><span id="msg">Not connected</span></div>
+  <button id="connect" class="main">Connect to mask</button>
+</header>
+<div id="nobt" hidden>This browser can't use Bluetooth. Open this page in the free <b>Bluefy</b> app.</div>
+
+<h2><label for="bright">Brightness <span id="bv">20</span>%</label></h2>
+<input id="bright" type="range" min="5" max="100" step="5" value="20">
+
+<h2>Built-in pictures</h2>
+<div class="row"><button id="tImg" aria-pressed="true">Faces</button><button id="tAni" aria-pressed="false">Animations</button></div>
+<div class="row" style="margin-top:10px"><button id="prev">Previous</button><button id="next">Next</button></div>
+<div id="grid" class="grid"></div>
+
+<h2>Text</h2>
+<div class="row"><input id="text" type="text" maxlength="40" aria-label="Message" placeholder="Message"><input id="color" type="color" value="#ffffff" aria-label="Text color"></div>
+<div class="row" style="margin-top:10px"><select id="mode" aria-label="Text motion"><option value="3">Scroll left</option><option value="4">Scroll right</option><option value="1">Still</option><option value="2">Blink</option></select><button id="send">Send text</button></div>
+
+<h2>Connection test</h2>
+<div id="stats"><span>Drops <b id="sDrops">0</b></span><span>This connection <b id="sNow">0:00</b></span><span>Longest <b id="sMax">0:00</b></span></div>
+<label class="check"><input id="keep" type="checkbox">Keep-alive (sends a small signal every 5 seconds)</label>
+<div id="log"></div>
+<div class="row"><button id="copy">Copy log</button><button id="any">Show all devices</button></div>
+
+<script>
+"use strict";
+/* AES-128, single block. The mask uses one fixed, publicly documented key. */
+const AES=(()=>{
+  const S=new Uint8Array(256),I=new Uint8Array(256),x2=a=>((a<<1)^(a&128?0x11b:0))&255;
+  const mul=(a,b)=>{let r=0;for(;b;b>>=1){if(b&1)r^=a;a=x2(a)}return r};
+  let p=1,q=1;do{p=p^x2(p);q^=q<<1;q^=q<<2;q^=q<<4;q&=255;if(q&128)q^=9;
+    const r=n=>((q<<n)|(q>>(8-n)))&255;S[p]=q^r(1)^r(2)^r(3)^r(4)^0x63}while(p!==1);S[0]=0x63;
+  S.forEach((v,i)=>I[v]=i);
+  const key=Uint8Array.from("32672f7974ad43451d9c6c894a0e8764".match(/../g),h=>parseInt(h,16));
+  const w=new Uint8Array(176);w.set(key);let rc=1;
+  for(let i=16;i<176;i+=4){let t=[...w.subarray(i-4,i)];
+    if(i%16===0){t=[S[t[1]]^rc,S[t[2]],S[t[3]],S[t[0]]];rc=x2(rc)}
+    for(let j=0;j<4;j++)w[i+j]=w[i-16+j]^t[j]}
+  const ark=(s,r)=>s.forEach((_,i)=>s[i]^=w[r*16+i]);
+  const mix=(s,m)=>{for(let c=0;c<16;c+=4){const a=[...s.subarray(c,c+4)];
+    for(let i=0;i<4;i++)s[c+i]=mul(a[i],m[0])^mul(a[(i+1)&3],m[1])^mul(a[(i+2)&3],m[2])^mul(a[(i+3)&3],m[3])}};
+  return{
+    enc(d){let s=Uint8Array.from(d);ark(s,0);for(let r=1;r<=10;r++){
+      s=s.map((_,i)=>S[s[(i+4*(i&3))&15]]);if(r<10)mix(s,[2,3,1,1]);ark(s,r)}return s},
+    dec(d){let s=Uint8Array.from(d);for(let r=10;r>0;r--){ark(s,r);if(r<10)mix(s,[14,11,13,9]);
+      s=s.map((_,i)=>I[s[(i-4*(i&3)+16)&15]])}ark(s,0);return s}};
+})();
+
+const $=id=>document.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const SVC="0000fff0-0000-1000-8000-00805f9b34fb",U=x=>"d44bc439-abfd-45a2-b575-9254161296"+x;
+let dev=null,cmd=null,up=null,live=false,wanted=false,looping=false,since=0,drops=0,longest=0,waiter=null,lock=null;
+let kind="IMAG",cur={IMAG:-1,ANIM:-1},last=null,queue=Promise.resolve();
+const MAX={IMAG:105,ANIM:69};
+
+const lines=[];
+function log(t){const l=new Date().toTimeString().slice(0,8)+"  "+t;lines.push(l);if(lines.length>400)lines.shift();
+  const e=$("log");e.textContent=lines.join("\n");e.scrollTop=e.scrollHeight}
+function status(t,c){$("msg").textContent=t;$("status").className=c||""}
+const fmt=ms=>{const s=Math.floor(ms/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")};
+const limit=(p,ms,what)=>{let t;return Promise.race([p,new Promise((_,r)=>t=setTimeout(()=>r(new Error(what+" timed out")),ms))]).finally(()=>clearTimeout(t))};
+
+async function write(ch,data){
+  const f=ch.properties&&ch.properties.writeWithoutResponse&&ch.writeValueWithoutResponse?"writeValueWithoutResponse":"writeValue";
+  await limit(ch[f](data),5000,"Send")}
+function packet(name,args=[]){const b=new Uint8Array(16);b[0]=name.length+args.length;
+  [...name].forEach((c,i)=>b[i+1]=c.charCodeAt(0));b.set(args,name.length+1);return AES.enc(b)}
+/* One send at a time: overlapping writes are a common cause of failures. */
+function run(job){const p=queue.then(job);queue=p.catch(()=>{});return p}
+async function rawCmd(name,args){if(!live)throw new Error("Not connected");await write(cmd,packet(name,args));await sleep(40)}
+const send=(name,args)=>run(()=>rawCmd(name,args)).then(()=>true,e=>{log(name+" failed: "+e.message);return false});
+
+function onNotify(e){const v=e.target.value,b=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+  if(b.length<16)return;const d=AES.dec(b.subarray(0,16)),t=String.fromCharCode(...d.subarray(1,1+Math.min(d[0],15)));
+  if(waiter&&t.startsWith(waiter.want))waiter.ok()}
+function expect(want){let ok,no;const p=new Promise((a,b)=>{ok=a;no=b});waiter={want,ok,no};
+  return limit(p,4000,"Mask reply").finally(()=>waiter=null)}
+
+async function open(){
+  const g=await limit(dev.gatt.connect(),12000,"Connect");
+  const s=await limit(g.getPrimaryService(SVC),8000,"Finding mask service");
+  cmd=await limit(s.getCharacteristic(U("00")),8000,"Finding control channel");
+  up=null;
+  try{const n=await limit(s.getCharacteristic(U("01")),8000,"Finding reply channel");
+    n.removeEventListener("characteristicvaluechanged",onNotify);n.addEventListener("characteristicvaluechanged",onNotify);
+    await limit(n.startNotifications(),8000,"Starting replies");
+    up=await limit(s.getCharacteristic(U("0a")),8000,"Finding upload channel");
+  }catch(e){log("Text not available: "+e.message)}
+  if(!dev.gatt.connected)throw new Error("Dropped during setup");
+  live=true;since=Date.now();status("Connected to "+(dev.name||"mask"),"on");$("connect").textContent="Disconnect";
+  log("Connected");wake();
+  await send("LIGHT",[+$("bright").value]);
+  if(last)await send(last[0],[last[1]]);
+}
+async function keepTrying(){
+  if(looping)return;looping=true;$("connect").textContent="Stop";
+  for(let n=1;wanted&&!live;n++){
+    status(n>1||drops?"Reconnecting, try "+n:"Connecting","busy");
+    try{await open()}catch(e){live=false;log("Try "+n+": "+e.message);
+      try{dev.gatt.disconnect()}catch(_){}
+      if(!wanted)break;await sleep(Math.min(500*n,4000))}
+  }
+  looping=false;
+  if(!wanted){try{dev.gatt.disconnect()}catch(_){}idle()}
+}
+function idle(){live=false;status("Not connected");$("connect").textContent="Connect to mask"}
+function onDrop(){
+  if(waiter)waiter.no(new Error("Connection dropped"));
+  if(!live)return;const ms=Date.now()-since;live=false;longest=Math.max(longest,ms);
+  if(!wanted){log("Disconnected by you after "+fmt(ms));idle();return}
+  drops++;log("DROP #"+drops+" after "+fmt(ms));keepTrying()}
+
+async function pick(all){
+  if(!navigator.bluetooth){$("nobt").hidden=false;return}
+  try{const d=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{namePrefix:"MASK"}],optionalServices:[SVC]});
+    if(dev&&dev!==d){dev.removeEventListener("gattserverdisconnected",onDrop);try{dev.gatt.disconnect()}catch(_){}live=false}
+    dev=d;dev.removeEventListener("gattserverdisconnected",onDrop);dev.addEventListener("gattserverdisconnected",onDrop);
+    log("Picked "+(d.name||"unnamed device"));wanted=true;keepTrying();
+  }catch(e){log("Picker: "+e.message);status("No mask picked. Try Show all devices below.","err")}
+}
+$("connect").onclick=()=>{if(wanted){wanted=false;if(live)dev.gatt.disconnect();else idle()}else pick(false)};
+$("any").onclick=()=>pick(true);
+
+function show(k,n){const m=MAX[k]+1;n=(n+m)%m;cur[k]=n;last=[k,n];draw();
+  if(!live){status("Connect to the mask first",wanted?"busy":"err");return}
+  send(k,[n]).then(ok=>ok&&log((k==="IMAG"?"Face ":"Animation ")+n))}
+function draw(){$("tImg").setAttribute("aria-pressed",kind==="IMAG");$("tAni").setAttribute("aria-pressed",kind==="ANIM");
+  const g=$("grid");if(g.dataset.k!==kind){g.dataset.k=kind;g.replaceChildren(...Array.from({length:MAX[kind]+1},(_,i)=>{
+    const b=document.createElement("button");b.textContent=i;b.onclick=()=>show(kind,i);return b}))}
+  [...g.children].forEach((b,i)=>b.setAttribute("aria-pressed",i===cur[kind]))}
+$("tImg").onclick=()=>{kind="IMAG";draw()};$("tAni").onclick=()=>{kind="ANIM";draw()};
+$("prev").onclick=()=>show(kind,cur[kind]<0?0:cur[kind]-1);$("next").onclick=()=>show(kind,cur[kind]+1);
+$("bright").oninput=()=>$("bv").textContent=$("bright").value;
+$("bright").onchange=()=>{if(live)send("LIGHT",[+$("bright").value]).then(ok=>ok&&log("Brightness "+$("bright").value))};
+
+/* Text: 16-pixel-high columns, two bytes each, then one RGB value per column. */
+function textData(t,hex){const c=document.createElement("canvas"),f="bold 14px Helvetica,Arial,sans-serif";let x=c.getContext("2d");x.font=f;
+  const w=Math.min(512,Math.max(1,Math.ceil(x.measureText(t).width)));c.width=w;c.height=16;x=c.getContext("2d");
+  x.font=f;x.fillStyle="#fff";x.fillText(t,0,13);const px=x.getImageData(0,0,w,16).data,o=new Uint8Array(w*5),
+  rgb=[1,3,5].map(i=>parseInt(hex.substr(i,2),16));
+  for(let i=0;i<w;i++){for(let y=0;y<16;y++)if(px[(y*w+i)*4+3]>110)o[i*2+(y>>3)]|=128>>(y&7);o.set(rgb,w*2+i*3)}
+  return{o,bits:w*2}}
+async function upload(t){const{o,bits}=textData(t,$("color").value),be=n=>[n>>8,n&255];
+  let r=expect("DATSOK");r.catch(()=>{});await rawCmd("DATS",[...be(o.length),...be(bits),0]);await r;
+  for(let i=0,n=0;i<o.length;i+=98,n++){const part=o.subarray(i,i+98),b=new Uint8Array(part.length+2);
+    b[0]=part.length+1;b[1]=n;b.set(part,2);r=expect("REOK");r.catch(()=>{});if(!live)throw new Error("Connection dropped");await write(up,b);await r}
+  r=expect("DATCPOK");r.catch(()=>{});await rawCmd("DATCP",[]);await r;
+  await rawCmd("MODE",[+$("mode").value]);await rawCmd("SPEED",[50])}
+$("send").onclick=async()=>{const t=$("text").value.trim();if(!t){$("text").focus();return}
+  if(!live||!up){status(live?"This mask didn't offer text":"Connect to the mask first","err");return}
+  $("send").disabled=true;$("send").textContent="Sending";
+  try{await run(()=>upload(t));last=null;log("Text sent: "+t)}catch(e){log("Text failed: "+e.message)}
+  $("send").disabled=false;$("send").textContent="Send text"};
+
+async function wake(){try{if(navigator.wakeLock&&(!lock||lock.released))lock=await navigator.wakeLock.request("screen")}catch(_){}}
+document.addEventListener("visibilitychange",()=>{log(document.hidden?"Page hidden":"Page visible");if(!document.hidden&&live)wake()});
+setInterval(()=>{const n=live?Date.now()-since:0;$("sNow").textContent=fmt(n);$("sMax").textContent=fmt(Math.max(longest,n));$("sDrops").textContent=drops},500);
+setInterval(()=>{if(live&&$("keep").checked)send("LIGHT",[+$("bright").value])},5000);
+$("keep").onchange=()=>log("Keep-alive "+($("keep").checked?"on":"off"));
+$("copy").onclick=async()=>{const t="Drops "+drops+", longest "+$("sMax").textContent+"\n"+lines.join("\n");
+  try{await navigator.clipboard.writeText(t);$("copy").textContent="Copied"}catch(_){getSelection().selectAllChildren($("log"));$("copy").textContent="Selected, now copy"}
+  setTimeout(()=>$("copy").textContent="Copy log",2000)};
+if(!navigator.bluetooth)$("nobt").hidden=false;
+draw();log("Ready");
+</script>
+</body>
+</html>
