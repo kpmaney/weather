@@ -31,6 +31,16 @@ input[type=range]{width:100%;height:40px;accent-color:var(--go)}
 #log{background:#0a0d10;border:1px solid var(--line);border-radius:10px;padding:10px;height:220px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;margin:0 0 10px;user-select:text;-webkit-user-select:text}
 #nobt{background:#3a2a10;border:1px solid var(--warn);border-radius:10px;padding:12px;margin-top:16px}
 label.check{display:flex;gap:12px;align-items:center;min-height:48px}label.check input{width:22px;height:22px;flex:none}
+#film{position:fixed;inset:0;background:#000;z-index:9;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;padding:24px}#film b{font-size:min(50vw,40vh);line-height:1;font-variant-numeric:tabular-nums}#film span{font-size:28px}
+.grid{max-height:420px}.grid.pics{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}
+.grid button.pic{position:relative;overflow:hidden;aspect-ratio:4/5;background:#000}.pic img{width:100%;height:100%;object-fit:cover;display:block}
+.pic i{position:absolute;left:4px;bottom:2px;font:12px/1.4 system-ui;color:#fff;background:#000a;border-radius:4px;padding:0 4px}
+.grid button.pic[aria-pressed=true]{outline:3px solid var(--go);outline-offset:-3px}.pic[aria-pressed=true] img{opacity:.85}
+#cam{position:fixed;inset:0;background:#000;z-index:9;display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:12px;padding:calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom))}
+#cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#cam p,#cam .row{position:relative;z-index:1}#cam p{margin:0;background:#000b;border-radius:10px;padding:8px 14px;text-align:center}
+#cam .row{width:100%;max-width:480px}#box{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);height:min(62vh,100vw);aspect-ratio:4/5;border:3px solid var(--go);border-radius:18%}
+#camGo{background:var(--go);color:#06210f;font-weight:700}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -49,6 +59,10 @@ label.check{display:flex;gap:12px;align-items:center;min-height:48px}label.check
 <div class="row"><button id="tImg" aria-pressed="true">Faces</button><button id="tAni" aria-pressed="false">Animations</button></div>
 <div class="row" style="margin-top:10px"><button id="prev">Previous</button><button id="next">Next</button></div>
 <div id="grid" class="grid"></div>
+<button id="picGo" style="width:100%;margin-top:10px">Take pictures of every face</button>
+<div id="cam" hidden><video id="vid" playsinline muted autoplay></video><div id="box"></div><p id="camMsg"></p><div class="row"><button id="camStop">Close</button><button id="camGo">Start</button></div></div>
+<button id="filmGo" style="width:100%;margin-top:10px" hidden>Play all for filming</button>
+<div id="film" hidden><span id="filmK"></span><b id="filmN"></b><button id="filmStop">Stop</button></div>
 
 <h2>Text</h2>
 <div class="row"><input id="text" type="text" maxlength="40" aria-label="Message" placeholder="Message"><input id="color" type="color" value="#ffffff" aria-label="Text color"></div>
@@ -161,12 +175,54 @@ $("any").onclick=()=>pick(true);
 function show(k,n){const m=MAX[k]+1;n=(n+m)%m;cur[k]=n;last=[k,n];draw();
   if(!live){status("Connect to the mask first",wanted?"busy":"err");return}
   send(k,[n]).then(ok=>ok&&log((k==="IMAG"?"Face ":"Animation ")+n))}
-function draw(){$("tImg").setAttribute("aria-pressed",kind==="IMAG");$("tAni").setAttribute("aria-pressed",kind==="ANIM");
-  const g=$("grid");if(g.dataset.k!==kind){g.dataset.k=kind;g.replaceChildren(...Array.from({length:MAX[kind]+1},(_,i)=>{
-    const b=document.createElement("button");b.textContent=i;b.onclick=()=>show(kind,i);return b}))}
-  [...g.children].forEach((b,i)=>b.setAttribute("aria-pressed",i===cur[kind]))}
+/* Pictures are taken with this device's camera and kept only in this browser. */
+const pics={};
+for(const k of["IMAG","ANIM"])for(let i=0;i<=MAX[k];i++)try{const v=localStorage.getItem("pic"+k+i);if(v)pics[k+i]=v}catch(_){}
+const ids=()=>["IMAG","ANIM"].flatMap(k=>Array.from({length:MAX[k]+1},(_,i)=>[k,i]));
+function cell(b,k,i){const v=pics[k+i];b.className=v?"pic":"";b.setAttribute("aria-label",(k==="IMAG"?"Face ":"Animation ")+i);
+  if(v){const m=new Image(),n=document.createElement("i");m.src=v;m.alt="";n.textContent=i;b.replaceChildren(m,n)}else b.textContent=i}
+function draw(fresh){$("tImg").setAttribute("aria-pressed",kind==="IMAG");$("tAni").setAttribute("aria-pressed",kind==="ANIM");
+  const g=$("grid");if(fresh||g.dataset.k!==kind){g.dataset.k=kind;g.classList.toggle("pics",Array.from({length:MAX[kind]+1}).some((_,i)=>pics[kind+i]));
+    g.replaceChildren(...Array.from({length:MAX[kind]+1},(_,i)=>{const b=document.createElement("button");cell(b,kind,i);b.onclick=()=>show(kind,i);return b}))}
+  [...g.children].forEach((b,i)=>b.setAttribute("aria-pressed",i===cur[kind]));
+  const have=ids().filter(([k,i])=>pics[k+i]).length;
+  $("picGo").textContent=!have?"Take pictures of every face":have<ids().length?"Finish taking pictures":"Retake all pictures"}
+let stream=null,shooting=false;
+function camClose(){shooting=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$("cam").hidden=true;draw(true)}
+$("picGo").onclick=async()=>{if(!live){status("Connect to the mask first",wanted?"busy":"err");scrollTo(0,0);return}
+  try{if(!navigator.mediaDevices)throw new Error("no camera support");
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment",width:{ideal:1280}},audio:false});
+  }catch(e){log("Camera: "+e.message);status("This browser won't open the camera. Use Play all for filming instead.","err");$("filmGo").hidden=false;return}
+  $("vid").srcObject=stream;$("vid").play().catch(()=>{});$("cam").hidden=false;$("camGo").hidden=false;$("camStop").textContent="Close";
+  $("camMsg").textContent="Fill the green outline with the mask. Prop the device so it stays still, then tap Start."};
+$("camStop").onclick=camClose;
+function snap(){const v=$("vid"),q=v.getBoundingClientRect(),z=$("box").getBoundingClientRect(),c=document.createElement("canvas");
+  const f=Math.max(q.width/v.videoWidth,q.height/v.videoHeight),ox=(v.videoWidth*f-q.width)/2,oy=(v.videoHeight*f-q.height)/2;
+  c.width=104;c.height=130;c.getContext("2d").drawImage(v,(z.left-q.left+ox)/f,(z.top-q.top+oy)/f,z.width/f,z.height/f,0,0,104,130);
+  return c.toDataURL("image/jpeg",.75)}
+$("camGo").onclick=async()=>{const all=ids(),missing=all.filter(([k,i])=>!pics[k+i]),todo=missing.length?missing:all;let saved=true;
+  shooting=true;$("camGo").hidden=true;$("camStop").textContent="Stop";
+  for(let n=0;n<todo.length&&shooting;){const[k,i]=todo[n];
+    $("camMsg").textContent=live?"Picture "+(n+1)+" of "+todo.length:"Reconnecting. Hold on.";
+    if(!live){if(!wanted)break;await sleep(300);continue}
+    last=[k,i];cur[k]=i;if(!await send(k,[i])){await sleep(300);continue}
+    await sleep(k==="IMAG"?900:1300);if(!live||!shooting)continue;
+    if(!$("vid").videoWidth){log("Camera gave no picture");break}
+    pics[k+i]=snap();try{localStorage.setItem("pic"+k+i,pics[k+i])}catch(_){saved=false}n++}
+  log("Pictures: "+Object.keys(pics).length+(saved?"":" (could not be saved for next time)"));if(stream)camClose()};
 $("tImg").onclick=()=>{kind="IMAG";draw()};$("tAni").onclick=()=>{kind="ANIM";draw()};
 $("prev").onclick=()=>show(kind,cur[kind]<0?0:cur[kind]-1);$("next").onclick=()=>show(kind,cur[kind]+1);
+/* Steps through every picture with a big number on screen, so one video can be matched to IDs. */
+let filming=false;
+async function film(){if(!live){status("Connect to the mask first",wanted?"busy":"err");return}
+  filming=true;$("film").hidden=false;
+  for(const[k,label,ms]of[["IMAG","Face",1800],["ANIM","Animation",3000]])for(let i=0;i<=MAX[k]&&filming;){
+    $("filmK").textContent=live?label:"Reconnecting";$("filmN").textContent="";
+    if(!live){if(!wanted)filming=false;await sleep(300);continue}
+    if(!await send(k,[i])){await sleep(300);continue}
+    last=[k,i];cur[k]=i;await sleep(300);$("filmN").textContent=i;await sleep(ms);if(live)i++}
+  log(filming?"Filming run finished":"Filming run stopped");filming=false;$("film").hidden=true;draw()}
+$("filmGo").onclick=film;$("filmStop").onclick=()=>filming=false;
 $("bright").oninput=()=>$("bv").textContent=$("bright").value;
 $("bright").onchange=()=>{if(live)send("LIGHT",[+$("bright").value]).then(ok=>ok&&log("Brightness "+$("bright").value))};
 
