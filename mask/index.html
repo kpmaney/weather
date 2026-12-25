@@ -35,6 +35,9 @@ label.check{display:flex;gap:12px;align-items:center;min-height:48px}label.check
 .grid button.pic{position:relative;overflow:hidden;aspect-ratio:4/5;background:#000}.pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
 .pic i{position:absolute;left:4px;bottom:2px;font:12px/1.4 system-ui;color:#fff;background:#000a;border-radius:4px;padding:0 4px}
 .grid button.pic[aria-pressed=true]{outline:3px solid var(--go);outline-offset:-3px}.pic[aria-pressed=true] img{opacity:.85}
+#edit{position:fixed;inset:0;background:var(--bg);z-index:9;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:calc(12px + env(safe-area-inset-top)) 20px calc(16px + env(safe-area-inset-bottom))}
+#edit p{margin:0;text-align:center}#edit canvas{height:min(56vh,464px);aspect-ratio:46/58;touch-action:none}#edit .row,#edit input[type=range]{width:100%;max-width:420px}
+#edGo{background:var(--go);color:#06210f;font-weight:700}button:disabled{opacity:.5}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -49,10 +52,17 @@ label.check{display:flex;gap:12px;align-items:center;min-height:48px}label.check
 <h2><label for="bright">Brightness <span id="bv">20</span>%</label></h2>
 <input id="bright" type="range" min="5" max="100" step="5" value="20">
 
-<h2>Built-in pictures</h2>
-<div class="row"><button id="tImg" aria-pressed="true">Faces</button><button id="tAni" aria-pressed="false">Animations</button></div>
+<h2>Pictures</h2>
+<div class="row"><button id="tImg" aria-pressed="true">Faces</button><button id="tAni" aria-pressed="false">Animations</button><button id="tDiy" aria-pressed="false">Mine</button></div>
 <div class="row" style="margin-top:10px"><button id="prev">Previous</button><button id="next">Next</button></div>
 <div id="grid" class="grid"></div>
+<div id="diyBox" style="margin-top:10px" hidden><p id="diyHint" style="margin:12px 0;color:var(--dim)">Add a picture or a photo and it shows up here.</p>
+<div class="row"><button id="addPic">Choose picture</button><button id="addCam">Take photo</button></div>
+<button id="diyDel" style="width:100%;margin-top:10px" hidden>Remove this picture</button>
+<input id="pickPic" type="file" accept="image/*" hidden><input id="pickCam" type="file" accept="image/*" capture="user" hidden></div>
+<div id="edit" role="dialog" aria-label="Fit your picture" hidden><p id="edMsg">Drag to move. Pinch or use the slider to zoom.</p><canvas id="cv" width="368" height="464"></canvas>
+<input id="zoom" type="range" min="0" max="100" value="0" aria-label="Zoom"><label class="check"><input id="punch" type="checkbox" checked>Stronger colors (looks better on lights)</label>
+<div class="row"><button id="edNo">Cancel</button><button id="edGo">Send to mask</button></div></div>
 <button id="picGo" style="width:100%;margin-top:10px">Load pictures</button><input id="picFile" type="file" accept="image/*" hidden>
 <div id="shiftRow" hidden><p style="margin:12px 0 8px;color:var(--dim)">Wrong picture? Tap the first one that is wrong, then slide. It and every picture after it move over by one.</p><div class="row"><button id="shL">Slide back</button><button id="shR">Slide forward</button></div></div>
 
@@ -93,7 +103,7 @@ const AES=(()=>{
 const $=id=>document.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const SVC="0000fff0-0000-1000-8000-00805f9b34fb",U=x=>"d44bc439-abfd-45a2-b575-9254161296"+x;
 let dev=null,cmd=null,up=null,live=false,wanted=false,looping=false,since=0,drops=0,longest=0,waiter=null,lock=null;
-let kind="IMAG",cur={IMAG:-1,ANIM:-1},last=null,queue=Promise.resolve();
+let kind="IMAG",cur={IMAG:-1,ANIM:-1,DIY:-1},last=null,queue=Promise.resolve();
 const MAX={IMAG:68,ANIM:45};
 
 const lines=[];
@@ -133,7 +143,7 @@ async function open(){
   live=true;since=Date.now();status("Connected to "+(dev.name||"mask"),"on");$("connect").textContent="Disconnect";
   log("Connected");wake();
   await send("LIGHT",[+$("bright").value]);
-  if(last)await send(last[0],[last[1]]);
+  if(last)await send(last[0],[].concat(last[1]));
 }
 async function keepTrying(){
   if(looping)return;looping=true;$("connect").textContent="Stop";
@@ -164,9 +174,14 @@ async function pick(all){
 $("connect").onclick=()=>{if(wanted){wanted=false;if(live)dev.gatt.disconnect();else idle()}else pick(false)};
 $("any").onclick=()=>pick(true);
 
-function show(k,n){const m=MAX[k]+1;n=(n+m)%m;cur[k]=n;last=[k,n];draw();
+const NAME={IMAG:"Face ",ANIM:"Animation ",DIY:"My picture "};
+function show(k,n){if(k!=="DIY"){const m=MAX[k]+1;n=(n+m)%m}cur[k]=n;last=k==="DIY"?["PLAY",[1,n]]:[k,n];draw();
   if(!live){status("Connect to the mask first",wanted?"busy":"err");return}
-  send(k,[n]).then(ok=>ok&&log((k==="IMAG"?"Face ":"Animation ")+n))}
+  send(last[0],[].concat(last[1])).then(ok=>ok&&log(NAME[k]+n))}
+/* Your own pictures live in the mask's 20 slots. Slots fill from 20 down, to stay clear of ones made in the other app. */
+let mine={};try{mine=JSON.parse(localStorage.getItem("mine")||"{}")}catch(_){}
+const saveMine=()=>{try{localStorage.setItem("mine",JSON.stringify(mine))}catch(_){log("This browser couldn't save the small picture")}};
+const slots=()=>Object.keys(mine).map(Number).sort((a,b)=>mine[a].t-mine[b].t);
 /* Pictures come from one sheet you pick, and stay only in this browser. Ten per row: five rows of animations, then faces. */
 let sheet=[];const pics={};
 /* The mask plays the same animation for 4 and 5, so sheet pictures from the sixth on sit one number later. */
@@ -177,13 +192,17 @@ try{const v=JSON.parse(localStorage.getItem("sheet")||"null");
 function keep(){try{localStorage.setItem("sheet",JSON.stringify({v:2,p:sheet}));return true}catch(_){return false}}
 function place(){for(const k in pics)delete pics[k];for(const[k,i,d]of sheet)pics[k+i]=d}
 place();keep();
-function cell(b,k,i){const v=pics[k+i];b.className=v?"pic":"";b.setAttribute("aria-label",(k==="IMAG"?"Face ":"Animation ")+i);
+function cell(b,k,i){const v=pics[k+i];b.className=v?"pic":"";b.setAttribute("aria-label",NAME[k]+i);
   if(v){const m=new Image(),n=document.createElement("i");m.src=v;m.alt="";n.textContent=i;b.replaceChildren(m,n)}else b.textContent=i}
-function draw(fresh){$("tImg").setAttribute("aria-pressed",kind==="IMAG");$("tAni").setAttribute("aria-pressed",kind==="ANIM");
-  const g=$("grid");if(fresh||g.dataset.k!==kind){g.dataset.k=kind;g.classList.toggle("pics",Array.from({length:MAX[kind]+1}).some((_,i)=>pics[kind+i]));
-    g.replaceChildren(...Array.from({length:MAX[kind]+1},(_,i)=>{const b=document.createElement("button");b.hidden=hidden(kind,i);cell(b,kind,i);b.onclick=()=>show(kind,i);return b}))}
-  [...g.children].forEach((b,i)=>b.setAttribute("aria-pressed",i===cur[kind]));
-  $("picGo").textContent=sheet.length?"Load different pictures":"Load pictures";$("shiftRow").hidden=!sheet.length}
+function tile(k,i){const b=document.createElement("button");b.dataset.i=i;b.hidden=hidden(k,i);
+  if(k==="DIY"){const m=new Image();m.src=mine[i].d;m.alt="";b.className="pic";b.setAttribute("aria-label",NAME[k]+i);b.append(m)}else cell(b,k,i);
+  b.onclick=()=>show(k,i);return b}
+function draw(fresh){$("tImg").setAttribute("aria-pressed",kind==="IMAG");$("tAni").setAttribute("aria-pressed",kind==="ANIM");$("tDiy").setAttribute("aria-pressed",kind==="DIY");
+  const g=$("grid"),diy=kind==="DIY",list=diy?slots():Array.from({length:MAX[kind]+1},(_,i)=>i);
+  if(fresh||g.dataset.k!==kind){g.dataset.k=kind;g.classList.toggle("pics",diy||list.some(i=>pics[kind+i]));g.replaceChildren(...list.map(i=>tile(kind,i)))}
+  [...g.children].forEach(b=>b.setAttribute("aria-pressed",+b.dataset.i===cur[kind]));
+  $("diyBox").hidden=!diy;$("diyHint").hidden=list.length>0;$("diyDel").hidden=!mine[cur.DIY];$("picGo").hidden=diy;
+  $("picGo").textContent=sheet.length?"Load different pictures":"Load pictures";$("shiftRow").hidden=diy||!sheet.length}
 $("picGo").onclick=()=>$("picFile").click();
 $("picFile").onchange=async()=>{const f=$("picFile").files[0];if(!f)return;const url=URL.createObjectURL(f);
   try{const m=new Image();await new Promise((a,b)=>{m.onload=a;m.onerror=()=>b(new Error("Can't open that file"));m.src=url});
@@ -201,8 +220,9 @@ const slide=d=>{const from=Math.max(0,cur[kind]),taken=d<0&&from>0;
   if(taken)sheet=sheet.filter(([k,i])=>k!==kind||i!==from-1);
   sheet=sheet.map(([k,i,p])=>[k,k===kind&&i>=from?i+d:i,p]);place();keep();draw(true)};
 $("shL").onclick=()=>slide(-1);$("shR").onclick=()=>slide(1);
-$("tImg").onclick=()=>{kind="IMAG";draw()};$("tAni").onclick=()=>{kind="ANIM";draw()};
-const step=d=>{let n=cur[kind]<0?(d>0?0:MAX[kind]):cur[kind]+d;if(hidden(kind,n))n+=d;show(kind,n)};
+$("tImg").onclick=()=>{kind="IMAG";draw()};$("tAni").onclick=()=>{kind="ANIM";draw()};$("tDiy").onclick=()=>{kind="DIY";draw()};
+const step=d=>{if(kind==="DIY"){const l=slots();if(l.length)show(kind,l[(Math.max(l.indexOf(cur.DIY),d>0?-1:0)+d+l.length)%l.length]);return}
+  let n=cur[kind]<0?(d>0?0:MAX[kind]):cur[kind]+d;if(hidden(kind,n))n+=d;show(kind,n)};
 $("prev").onclick=()=>step(-1);$("next").onclick=()=>step(1);
 $("bright").oninput=()=>$("bv").textContent=$("bright").value;
 $("bright").onchange=()=>{if(live)send("LIGHT",[+$("bright").value]).then(ok=>ok&&log("Brightness "+$("bright").value))};
@@ -225,6 +245,61 @@ $("send").onclick=async()=>{const t=$("text").value.trim();if(!t){$("text").focu
   $("send").disabled=true;$("send").textContent="Sending";
   try{await run(()=>upload(t));last=null;log("Text sent: "+t)}catch(e){log("Text failed: "+e.message)}
   $("send").disabled=false;$("send").textContent="Send text"};
+
+/* Fit a picture to the mask: 46 x 58 lights. The preview shows exactly what gets sent. */
+const W=46,H=58;let src=null,view=null,sending=false;
+const small=document.createElement("canvas"),mid=document.createElement("canvas");small.width=W;small.height=H;mid.width=W*4;mid.height=H*4;
+const zoomNow=()=>view.base*Math.pow(5,$("zoom").value/100);
+function render(){const z=zoomNow(),mx=mid.getContext("2d"),sx=small.getContext("2d",{willReadFrequently:true});
+  mx.fillStyle=sx.fillStyle="#000";mx.fillRect(0,0,mid.width,mid.height);mx.imageSmoothingQuality=sx.imageSmoothingQuality="high";
+  mx.drawImage(src,(W/2+view.x-src.width*z/2)*4,(H/2+view.y-src.height*z/2)*4,src.width*z*4,src.height*z*4);sx.drawImage(mid,0,0,W,H);
+  const im=sx.getImageData(0,0,W,H),d=im.data;
+  if($("punch").checked){for(let i=0;i<d.length;i+=4){const g=.3*d[i]+.59*d[i+1]+.11*d[i+2];for(let c=0;c<3;c++)d[i+c]=((g+(d[i+c]-g)*1.35)-128)*1.25+118}sx.putImageData(im,0,0)}
+  const c=$("cv"),x=c.getContext("2d"),k=c.width/W;x.clearRect(0,0,c.width,c.height);x.save();x.beginPath();x.ellipse(c.width/2,c.height/2,c.width/2,c.height/2,0,0,7);x.clip();
+  x.imageSmoothingEnabled=false;x.drawImage(small,0,0,c.width,c.height);x.restore();
+  x.strokeStyle="#fff";x.lineWidth=2;x.setLineDash([6,6]);for(const[a,b]of[[11.5,18.5],[34.5,17.5]]){x.beginPath();x.ellipse(a*k,b*k,6.5*k,4*k,0,0,7);x.stroke()}
+  return d}
+async function edit(f){if(!f)return;const url=URL.createObjectURL(f);
+  try{const m=new Image();await new Promise((a,b)=>{m.onload=a;m.onerror=()=>b(new Error("Can't open that picture"));m.src=url});
+    const q=Math.min(1,1000/Math.max(m.naturalWidth,m.naturalHeight)),c=document.createElement("canvas");c.width=Math.max(1,Math.round(m.naturalWidth*q));c.height=Math.max(1,Math.round(m.naturalHeight*q));
+    c.getContext("2d").drawImage(m,0,0,c.width,c.height);src=c;view={x:0,y:0,base:Math.min(W/c.width,H/c.height)};
+    $("zoom").value=Math.min(100,100*Math.log(Math.max(W/c.width,H/c.height)/view.base)/Math.log(5));
+    $("edMsg").textContent="Drag to move. Pinch or use the slider to zoom. Dashed circles are about where the eye holes sit.";$("edit").hidden=false;render();
+  }catch(e){log("Picture: "+e.message);status(e.message,"err");scrollTo(0,0)}
+  URL.revokeObjectURL(url)}
+$("addPic").onclick=()=>$("pickPic").click();$("addCam").onclick=()=>$("pickCam").click();
+for(const id of["pickPic","pickCam"])$(id).onchange=()=>{const f=$(id).files[0];$(id).value="";edit(f)};
+$("zoom").oninput=$("punch").onchange=()=>{if(!sending)render()};
+const touch=new Map();
+$("cv").onpointerdown=e=>{if(sending)return;try{$("cv").setPointerCapture(e.pointerId)}catch(_){}touch.set(e.pointerId,[e.clientX,e.clientY])};
+$("cv").onpointerup=$("cv").onpointercancel=e=>touch.delete(e.pointerId);
+$("cv").onpointermove=e=>{const o=touch.get(e.pointerId);if(!o||sending)return;const u=W/$("cv").clientWidth,gap=()=>{const[a,b]=[...touch.values()];return Math.hypot(a[0]-b[0],a[1]-b[1])};
+  const was=touch.size===2?gap():0;view.x+=(e.clientX-o[0])*u/touch.size;view.y+=(e.clientY-o[1])*u/touch.size;touch.set(e.pointerId,[e.clientX,e.clientY]);
+  if(was){const before=zoomNow();$("zoom").value=+$("zoom").value+100*Math.log(gap()/was)/Math.log(5);const q=zoomNow()/before;view.x*=q;view.y*=q}
+  render()};
+async function sendPicture(o,slot,tick){let r=expect("DATSOK");r.catch(()=>{});await rawCmd("DATS",[o.length>>8,o.length&255,0,slot,1]);await r;
+  for(let i=0,n=0;i<o.length;i+=98,n++){const part=o.subarray(i,i+98),b=new Uint8Array(part.length+2);b[0]=part.length+1;b[1]=n;b.set(part,2);
+    r=expect("REOK");r.catch(()=>{});if(!live)throw new Error("Connection dropped");await write(up,b);await r;tick(Math.round(100*(i+part.length)/o.length))}
+  const t=Math.floor(Date.now()/1000);r=expect("DATCPOK");r.catch(()=>{});await rawCmd("DATCP",[t>>>24,t>>>16&255,t>>>8&255,t&255]);await r;
+  await rawCmd("PLAY",[1,slot])}
+let stop=false;
+$("edNo").onclick=()=>{if(sending){stop=true;$("edMsg").textContent="Stopping"}else $("edit").hidden=true};
+$("edGo").onclick=async()=>{if(!live||!up){$("edMsg").textContent=live?"This mask didn't offer picture sending.":wanted?"Still connecting to the mask. Try again in a moment.":"Connect to the mask first: tap Cancel, then Connect to mask.";return}
+  let slot=20;while(slot>0&&mine[slot])slot--;
+  if(!slot){$("edMsg").textContent="All 20 spots are full. Remove one first.";return}
+  const d=render(),o=new Uint8Array(W*H*3);let n=0;for(let x=0;x<W;x++)for(let y=0;y<H;y++)for(let c=0;c<3;c++)o[n++]=d[(y*W+x)*4+c];
+  const big=document.createElement("canvas");big.width=138;big.height=174;const bx=big.getContext("2d");bx.imageSmoothingEnabled=false;bx.drawImage(small,0,0,138,174);
+  sending=true;stop=false;$("edGo").disabled=true;let done=false,why="";
+  for(let a=1;a<=5&&!done&&!stop;a++){
+    for(let w=0;w<100&&!live&&!stop;w++){$("edMsg").textContent="Mask dropped. Reconnecting.";await sleep(300)}
+    if(!live||stop)break;
+    try{await run(()=>sendPicture(o,slot,p=>{if(stop)throw new Error("Stopped");$("edMsg").textContent="Sending "+p+"%"+(a>1?" (try "+a+")":"")}));done=true}
+    catch(e){why=e.message;log("Picture try "+a+": "+why);await sleep(700)}}
+  sending=false;$("edGo").disabled=false;
+  if(!done){$("edMsg").textContent=stop?"Stopped. Nothing was added.":"Couldn't send it ("+why+"). Hold the mask close and try again.";return}
+  mine[slot]={d:big.toDataURL("image/jpeg",.85),t:Date.now()};saveMine();last=["PLAY",[1,slot]];kind="DIY";cur.DIY=slot;$("edit").hidden=true;draw(true);log("Picture saved to slot "+slot)};
+$("diyDel").onclick=async()=>{const n=cur.DIY;if(!mine[n])return;if(!live){status("Connect to the mask first",wanted?"busy":"err");scrollTo(0,0);return}
+  if(!await send("DELE",[1,n]))return;delete mine[n];saveMine();cur.DIY=-1;if(last&&last[0]==="PLAY")last=null;draw(true);log("Removed picture in slot "+n)};
 
 async function wake(){try{if(navigator.wakeLock&&(!lock||lock.released))lock=await navigator.wakeLock.request("screen")}catch(_){}}
 document.addEventListener("visibilitychange",()=>{log(document.hidden?"Page hidden":"Page visible");if(!document.hidden&&live)wake()});
